@@ -287,14 +287,16 @@ Disable with `saveRelations: false` if you manage relations separately.
 
 ## Retry handling
 
-Mocha fires `test end` **once per test** — after the final retry attempt. Status reflects the final outcome:
+Mocha fires `retry` for each failed attempt that will be retried, and `test end` **once per test** after the final attempt. The reporter sends both, so every attempt is its own result with the same `uid`. `is_rerun` is `true` for every attempt after the first:
 
-| Final result | `retry` | Status | `is_rerun` |
+| Attempt | `retry` | Status | `is_rerun` |
 |---|---|---|---|
-| passed | 0 | `PASS` | `false` |
-| passed | > 0 | `RERUN_PASS` | `true` |
-| failed | 0 | `FAIL` | `false` |
-| failed | > 0 | `FAIL` | `true` |
+| failed, will be retried | 0 | `FAIL` | `false` |
+| failed, will be retried | > 0 | `FAIL` | `true` |
+| final, passed | 0 | `PASS` | `false` |
+| final, passed | > 0 | `RERUN_PASS` | `true` |
+| final, failed | 0 | `FAIL` | `false` |
+| final, failed | > 0 | `FAIL` | `true` |
 | pending | — | `SKIP` | `false` |
 
-A `RERUN_PASS` means the test was flaky — it failed on earlier attempts but passed on the final one.
+A test that fails its first attempt and passes on a retry is sent as `FAIL` (`is_rerun: false`) followed by `RERUN_PASS` (`is_rerun: true`). The server counts these builds as "recovered by retry" in Insights.

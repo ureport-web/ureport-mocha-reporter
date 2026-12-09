@@ -104,6 +104,23 @@ describe('mapTestToPayload', () => {
     expect(p.is_rerun).toBe(true);
   });
 
+  it('failedWith: a failed attempt that will be retried is FAIL with the error from the retry event', () => {
+    // Mocha emits \'retry\' for it before the test has a state or an err
+    const test = makeMochaTest({ state: undefined, currentRetry: 0 });
+    const err = new Error('first attempt failed');
+    const p = mapTestToPayload(test, 'build-1', null, baseOptions, err);
+    expect(p.status).toBe('FAIL');
+    expect(p.is_rerun).toBe(false);
+    expect(p.failure?.error_message).toBe('first attempt failed');
+  });
+
+  it('failedWith: a later failed attempt is a rerun', () => {
+    const test = makeMochaTest({ state: undefined, currentRetry: 1 });
+    const p = mapTestToPayload(test, 'build-1', null, baseOptions, new Error('again'));
+    expect(p.status).toBe('FAIL');
+    expect(p.is_rerun).toBe(true);
+  });
+
   it('sets failure payload when test.err present', () => {
     const err = new Error('assertion failed');
     err.stack = 'Error: assertion failed\n  at Context.<anonymous>';

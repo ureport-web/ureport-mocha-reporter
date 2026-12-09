@@ -10,6 +10,10 @@ import type { UReportTestPayload, UReportBuildPayload, UReportTestRelationPayloa
 interface TestAttempt {
   test: Mocha.Test;
   meta: ReturnType<typeof _consumeMeta>;
+  /** Set for a failed attempt that Mocha will retry: it ends with 'retry', not 'test end' */
+  failedWith?: Error;
+  /** When the attempt ended: the payloads are built at the end of the run, when this is long past */
+  endedAt: Date;
 }
 
 export class UReportMochaReporter extends Mocha.reporters.Base {
@@ -71,10 +75,17 @@ export class UReportMochaReporter extends Mocha.reporters.Base {
       });
     });
 
+    // A failed attempt that will be retried ends with 'retry'; 'test end' comes once, after the last attempt.
+    // Send the failed attempts too, so a test that fails first and passes on a retry is seen as flaky.
+    runner.on('retry', (test: Mocha.Test, err: Error) => {
+      const meta = _consumeMeta();
+      this.attempts.push({ test, meta, failedWith: err, endedAt: new Date() });
+    });
+
     runner.on('test end', (test: Mocha.Test) => {
       // Consume meta set by ureport() in the test body (cleared after each read)
       const meta = _consumeMeta();
-      this.attempts.push({ test, meta });
+      this.attempts.push({ test, meta, endedAt: new Date() });
     });
 
     runner.on('end', async () => {
@@ -86,8 +97,8 @@ export class UReportMochaReporter extends Mocha.reporters.Base {
         const batchSize = Number(this.options.batchSize ?? 50);
 
         // Map all attempts to payloads
-        const allPayloads: UReportTestPayload[] = this.attempts.map(({ test, meta }) =>
-          mapTestToPayload(test, this.buildId, meta, this.options)
+        const allPayloads: UReportTestPayload[] = this.attempts.map(({ test, meta, failedWith, endedAt }) =>
+          mapTestToPayload(test, this.buildId, meta, this.options, failedWith, endedAt)
         );
 
         // Submit in batches

@@ -51,14 +51,22 @@ export function mapStatus(
  *   test.err           — Error object if failed
  *   test.state         — 'passed' | 'failed' | 'pending' | undefined
  *   test.currentRetry() — 0-based retry count
+ *
+ * failedWith: set for an attempt that failed and will be retried. Mocha emits 'retry' (not 'test end') for it,
+ * before the test has a state, so the failure comes from the event, not from the test.
+ *
+ * endedAt: when the attempt ended (the time of the Mocha event). Defaults to now. The server takes the last
+ * result of a test by start time, so attempts of one test must keep the order they ran in.
  */
 export function mapTestToPayload(
   test: Mocha.Test,
   buildId: string,
   meta: UReportMeta | null,
   options: UReportMochaReporterOptions,
+  failedWith?: Error,
+  endedAt?: Date,
 ): UReportTestPayload {
-  const endTime = new Date();
+  const endTime = endedAt ?? new Date();
   const durationMs = test.duration ?? 0;
   const startTime = new Date(endTime.getTime() - durationMs);
 
@@ -66,7 +74,9 @@ export function mapTestToPayload(
   const uid = (meta?.uid as string | undefined) ?? fullTitle;
 
   const currentRetry = (test as unknown as { currentRetry(): number }).currentRetry();
-  const status = mapStatus(test.state, currentRetry);
+  const state = failedWith ? 'failed' : test.state;
+  const err = failedWith ?? test.err;
+  const status = mapStatus(state, currentRetry);
   const is_rerun = currentRetry > 0;
 
   // Extract @tag tokens from full title
@@ -121,14 +131,14 @@ export function mapTestToPayload(
     info,
   };
 
-  if (test.state === 'failed' && test.err) {
+  if (state === 'failed' && err) {
     payload.failure = {
-      error_message: test.err.message ?? String(test.err),
-      stack_trace: test.err.stack,
+      error_message: err.message ?? String(err),
+      stack_trace: err.stack,
     };
   }
 
-  const testFailed = test.state === 'failed';
+  const testFailed = state === 'failed';
   const skipSteps = (options.stepsOnFailOnly ?? true) && !testFailed;
   if (!skipSteps) {
     if (Array.isArray(meta?.steps) && (meta!.steps as UReportStep[]).length > 0) {

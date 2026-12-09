@@ -221,31 +221,30 @@ describe('Integration: retries.spec.js', () => {
 
   afterAll(async () => { await server.stop(); });
 
-  // NOTE: Mocha fires 'test end' only ONCE per test — after the final retry attempt.
-  // So 2 tests with this.retries(1) → 2 submissions (not 4).
-  // test.currentRetry() on the final attempt reflects which attempt it was.
-  it('submits 2 test results (one per test — Mocha emits test end once per test, not per attempt)', () => {
+  // Mocha fires 'test end' only ONCE per test, after the last attempt, and 'retry' for each failed attempt that
+  // will be retried. The reporter sends both, so 2 tests with this.retries(1) → 4 submissions: the failed first
+  // attempt (FAIL, is_rerun=false) and the final attempt (is_rerun=true) of each.
+  const rowsOf = (server: MockUReportServer, title: string) =>
+    server.getRequestsTo('/api/test/multi')
+      .flatMap((r) => (r.body as { tests: Array<Record<string, unknown>> }).tests)
+      .filter((t) => (t.name as string).includes(title));
+
+  it('submits 4 test results (a failed first attempt and a final attempt for each of the 2 tests)', () => {
     const testReqs = server.getRequestsTo('/api/test/multi');
     const all = testReqs.flatMap((r) => (r.body as { tests: Array<Record<string, unknown>> }).tests);
-    expect(all).toHaveLength(2);
+    expect(all).toHaveLength(4);
   });
 
-  it('flaky test: final result is RERUN_PASS with is_rerun=true (passed on retry 1)', () => {
-    const testReqs = server.getRequestsTo('/api/test/multi');
-    const all = testReqs.flatMap((r) => (r.body as { tests: Array<Record<string, unknown>> }).tests);
-    const flaky = all.find((t) => (t.name as string).includes('flaky test'));
-    expect(flaky).toBeDefined();
-    expect(flaky!.status).toBe('RERUN_PASS');
-    expect(flaky!.is_rerun).toBe(true);
+  it('flaky test: FAIL first attempt (is_rerun=false), then RERUN_PASS (is_rerun=true), same uid', () => {
+    const rows = rowsOf(server, 'flaky test');
+    expect(rows.map((t) => [t.status, t.is_rerun])).toEqual([['FAIL', false], ['RERUN_PASS', true]]);
+    expect(rows[0].uid).toBe(rows[1].uid);
+    expect((rows[0].failure as { error_message: string }).error_message).toContain('Intentional first-attempt failure');
   });
 
-  it('always-failing: final result is FAIL with is_rerun=true (failed on retry 1)', () => {
-    const testReqs = server.getRequestsTo('/api/test/multi');
-    const all = testReqs.flatMap((r) => (r.body as { tests: Array<Record<string, unknown>> }).tests);
-    const always = all.find((t) => (t.name as string).includes('always failing'));
-    expect(always).toBeDefined();
-    expect(always!.status).toBe('FAIL');
-    expect(always!.is_rerun).toBe(true);
+  it('always-failing: FAIL first attempt (is_rerun=false), then FAIL (is_rerun=true)', () => {
+    const rows = rowsOf(server, 'always failing');
+    expect(rows.map((t) => [t.status, t.is_rerun])).toEqual([['FAIL', false], ['FAIL', true]]);
   });
 
   it('all results reference same buildId', () => {

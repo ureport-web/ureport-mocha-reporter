@@ -70,8 +70,11 @@ function makeFakeTest(overrides: {
   } as unknown as Mocha.Test;
 }
 
+/** A failed attempt that Mocha will retry: it ends with a 'retry' event, not 'test end' */
+interface RetryEvent { retryOf: Mocha.Test; err: Error }
+
 async function runReporter(
-  tests: Mocha.Test[],
+  tests: Array<Mocha.Test | RetryEvent>,
   reporterOptions: Partial<UReportMochaReporterOptions> = baseReporterOptions,
 ): Promise<void> {
   mockCreateBuild.mockResolvedValue({ _id: 'build-abc' });
@@ -97,7 +100,8 @@ async function runReporter(
 
   // Fire test end events
   for (const test of tests) {
-    runner.emit('test end', test);
+    if ('retryOf' in test) runner.emit('retry', test.retryOf, test.err);
+    else runner.emit('test end', test);
   }
 
   // Fire 'end' and wait for finalization
@@ -190,6 +194,58 @@ describe('UReportMochaReporter', () => {
     expect(fail!.is_rerun).toBe(false);
     expect(rerunPass).toBeDefined();
     expect(rerunPass!.is_rerun).toBe(true);
+  });
+
+  it('real Mocha order: a retry event for the failed attempt, then one test end after the last attempt', async () => {
+    // the failed attempt has no state yet when Mocha emits 'retry'
+    const failedAttempt = makeFakeTest({ fullTitle: 'flaky test', state: undefined, currentRetry: 0 });
+    const lastAttempt = makeFakeTest({ fullTitle: 'flaky test', state: 'passed', currentRetry: 1 });
+
+    await runReporter([{ retryOf: failedAttempt, err: new Error('first attempt failed') }, lastAttempt]);
+
+    const all: Array<{ status: string; is_rerun: boolean; uid: string; failure?: { error_message: string } }> =
+      mockSubmitTests.mock.calls.flatMap((c: unknown[]) => {
+        const arg = c[0] as { tests?: Array<any> } | Array<any>;
+        return Array.isArray(arg) ? arg : (arg.tests ?? []);
+      });
+
+    expect(all.map((t) => [t.status, t.is_rerun])).toEqual([['FAIL', false], ['RERUN_PASS', true]]);
+    expect(all[0].failure?.error_message).toBe('first attempt failed');
+    expect(all[0].uid).toBe(all[1].uid);
+  });
+
+  it('keeps the order the attempts ran in: the last attempt starts after the failed one, whatever its duration', async () => {
+    // the final attempt is much longer than the failed one; stamped at the end of the run, it would start first
+    const failedAttempt = makeFakeTest({ fullTitle: 'slow flaky', state: undefined, currentRetry: 0, duration: 5 });
+    const lastAttempt = makeFakeTest({ fullTitle: 'slow flaky', state: 'passed', currentRetry: 1, duration: 3000 });
+    const runner = makeFakeRunner();
+    mockCreateBuild.mockResolvedValue({ _id: 'build-abc' });
+    mockSubmitTests.mockResolvedValue(undefined);
+    mockFinalizeBuild.mockResolvedValue(undefined);
+    mockSaveTestRelation.mockResolvedValue(undefined);
+    // eslint-disable-next-line @typescript-eslint/no-unused-expressions
+    new UReportMochaReporter(runner as unknown as Mocha.Runner, { reporterOptions: baseReporterOptions });
+    const built = new Promise<void>((resolve) => mockCreateBuild.mockImplementationOnce(async () => { resolve(); return { _id: 'build-abc' }; }));
+    runner.emit('start');
+    await built;
+
+    jest.useFakeTimers({ now: new Date('2026-12-08T10:00:00.000Z') });
+    runner.emit('retry', failedAttempt, new Error('first attempt failed'));
+    jest.setSystemTime(new Date('2026-12-08T10:00:05.000Z'));
+    runner.emit('test end', lastAttempt);
+    jest.useRealTimers();
+    await new Promise<void>((resolve) => {
+      mockFinalizeBuild.mockImplementationOnce(async () => resolve());
+      runner.emit('end');
+    });
+
+    const sent: Array<{ status: string; start_time: string; end_time: string }> = mockSubmitTests.mock.calls.flatMap((c: unknown[]) => {
+      const arg = c[0] as { tests?: Array<any> } | Array<any>;
+      return Array.isArray(arg) ? arg : (arg.tests ?? []);
+    });
+    expect(sent.map((t) => t.status)).toEqual(['FAIL', 'RERUN_PASS']);
+    expect(new Date(sent[1].start_time).getTime()).toBeGreaterThan(new Date(sent[0].start_time).getTime());
+    expect(sent[1].end_time).toBe('2026-12-08T10:00:05.000Z');
   });
 
   it('bad options (no serverUrl) → reporter does not throw, logs error gracefully', () => {
